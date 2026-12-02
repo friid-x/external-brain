@@ -1,0 +1,16 @@
+# 自动装出来的东西，别提交
+.runtime/
+mcp-config.json
+me.json
+*.bak-setup
+
+# 数据不进仓库
+.brain/
+brain.sqlite
+brain.sqlite-wal
+brain.sqlite-shm
+
+# 常规
+node_modules/
+.DS_Store
+Thumbs.db
