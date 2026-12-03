@@ -36,6 +36,7 @@ const hybrid = require("./lib/hybrid-search");
 const recall = require("./recall");
 const guard = require("./lib/privacy-guard");
 const recentCandidates = require("./lib/recent-candidates");
+const embed = require("./lib/local-embed");
 
 const VAULT =
   process.env.MEMORY_VAULT ||
@@ -89,10 +90,71 @@ function countIndexed() {
   }
 }
 
+/**
+ * 当前到底能不能语义检索。
+ * 光看「装没装包」不够：包装了但一条向量都没算，实际还是按词搜，得说实话。
+ */
+function embedModeInfo() {
+  let chunkTotal = 0;
+  let vectorTotal = 0;
+  let dbReadable = false;
+
+  try {
+    const dbPath = brain.getDbPath();
+    if (fs.existsSync(dbPath)) {
+      const db = brain.openBrainDb(dbPath);
+      try {
+        const c = db.prepare("SELECT count(*) AS n FROM chunks").get();
+        chunkTotal = Number(c && c.n) || 0;
+        const v = db.prepare("SELECT count(*) AS n FROM chunk_embeddings").get();
+        vectorTotal = Number(v && v.n) || 0;
+        dbReadable = true;
+      } finally {
+        try {
+          db.close();
+        } catch (err) {
+          /* 关不掉不影响结论 */
+        }
+      }
+    }
+  } catch (err) {
+    logStderr(`embedModeInfo: ${err && err.message ? err.message : String(err)}`);
+  }
+
+  const packageReady = embed.isEmbedAvailable();
+
+  if (packageReady && vectorTotal > 0) {
+    return {
+      mode: "混合检索（关键词+向量）",
+      note: "语义相近的说法也能搜到",
+      package_installed: true,
+      chunk_total: chunkTotal,
+      vector_total: vectorTotal,
+    };
+  }
+  if (packageReady && vectorTotal === 0) {
+    return {
+      mode: "当前为纯关键词检索（FTS5）",
+      note: "向量模块装了，但库里一条向量都没有；跑 node .scripts/build-vectors.js 补上才生效",
+      package_installed: true,
+      chunk_total: chunkTotal,
+      vector_total: 0,
+    };
+  }
+  return {
+    mode: "当前为纯关键词检索（FTS5）",
+    note: "没装可选的向量模块，只按字面匹配，换个说法可能搜不到",
+    package_installed: false,
+    chunk_total: dbReadable ? chunkTotal : 0,
+    vector_total: 0,
+  };
+}
+
 function probe() {
   const totalAll = walkMd(VAULT, META_DIRS, []);
   const curated = walkMd(VAULT, CURATED_FORBIDDEN, []);
   const indexed = countIndexed();
+  const retrieval = embedModeInfo();
 
   const stats = {
     vault: VAULT,
@@ -104,6 +166,7 @@ function probe() {
       indexed_notes: indexed,
     },
     breakdown_top_dir: Object.fromEntries(topBreakdown(totalAll)),
+    retrieval,
     runtime: {
       node: process.version,
       platform: process.platform,
@@ -123,7 +186,7 @@ const TOOLS = [
   {
     name: "probe_status",
     description:
-      "运行本地状态探测并返回当前库文档数。用于回答“当前库有多少篇文档/笔记”之类的问题；返回实时统计结果与各口径分项。",
+      "运行本地状态探测并返回当前库文档数与检索模式（纯关键词 / 混合）。用于回答“当前库有多少篇文档”“搜索是语义的还是按词的”之类问题；返回实时统计结果与各口径分项。",
     inputSchema: {
       type: "object",
       properties: {
@@ -970,6 +1033,7 @@ function handleToolCall(name, args) {
     `本地状态探测完成。\n` +
     `当前库文档数：${count}（口径：${scope}）。\n` +
     `分项：全库可见 ${stats.scopes.total_all} 篇 ｜ 正式笔记 ${stats.scopes.curated_notes} 篇 ｜ 索引清单 ${stats.scopes.indexed_notes ?? "不可读"} 篇。\n` +
+    `检索模式：${stats.retrieval.mode}（${stats.retrieval.note}；已入库向量 ${stats.retrieval.vector_total} 条）\n` +
     `库路径：${stats.vault}\n扫描时间：${stats.scanned_at}`;
 
   return {

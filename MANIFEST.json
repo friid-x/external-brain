@@ -1,0 +1,26 @@
+{
+  "version": "0.1.5",
+  "generated_at": "2026-12-03T11:36:43.512Z",
+  "files": {
+    "setup.js": "d9af2e154a5da92f34415f5287e42b3ce0b4028431d371913373b9782137ea3d",
+    "README.md": "4d7510b62d6a4f398505c8ae5ee38d060ec0256e4f90b86fdb6014a5497a7ced",
+    "START-HERE.md": "708b6cfac3124e680012a92ba61ef863cb9f9a5bd577850ed14a107e24ecfed6",
+    "IMPORT-CHAT.md": "9959e386f8fcc614684e62bc41a061062f45c732c38f6e0b773bd7f9b0f9c9b6",
+    "AUTOMATION.md": "8798f621150702311a984bfbb80e3e222104c24aeb9dedb56dd24664d0e7fbcf",
+    ".scripts/brain-mcp.js": "bb8050cbc1474d7ed3b1aecd6243a50245c352b187946014262bdd697886dceb",
+    ".scripts/brain-sync.js": "72a1a5073fc7adb9264934b62939b2282009d66f9202518fc67a0867db2985dd",
+    ".scripts/build-vectors.js": "8bb9a9707893fd7ccc8c933933cd9f047bafd4fb22c3cec2f9ede248f826ad04",
+    ".scripts/db-snapshot.js": "0572b4699e7f5c48554fcf679f0ce489366134da49ad6d4837789135d7194358",
+    ".scripts/ingest-legacy.js": "48e794117cb64e99c833b665bff8127c7ceb15924658d24a35a82605e2bf306e",
+    ".scripts/lib/brain-db.js": "b734ad8abca1bb1e97c00253823613bc3dc91ffe9ab99c46c74854da93ad06d5",
+    ".scripts/lib/hybrid-search.js": "6b25355c2aadb9f7d4853bb568434d3ae24a75301bf3c9031bf8f26aa89b8776",
+    ".scripts/lib/local-embed.js": "21b0785a45106e691ab02f7d14457526af0154271872306c90ba5cbc03d55392",
+    ".scripts/lib/privacy-guard.js": "66c3d5b06aedb30224de21b62bbdaabd0b393d2fae0a8203afeafd92f799929a",
+    ".scripts/lib/recent-candidates.js": "59162bba102848a81499a8708acb39b25a908104d22d3d2e74db252aec1f023e",
+    ".scripts/lib/search-core.js": "ae52e5c39400c6ac77eb0305e59cc9a68ad3e6a7ad3b22bc1e0934ff76814f36",
+    ".scripts/lib/semantic.js": "a6208b1efaa0e8701d53ad25a9e457b5baf9097ad416ca0cfb9955f95c854a0a",
+    ".scripts/mcp-probe.js": "6343dfab6c81218353662a24b37410cc54b11ef87e7220d931b703e77469308f",
+    ".scripts/recall.js": "b6590d5a4a7eda89529a801009f827016ca10661aef805e6a7bd80842f40347a",
+    ".scripts/render-mirrors.js": "117483a4038c52121e773b1000cda332213cd07fd012111ae164eb45de51795e"
+  }
+}
