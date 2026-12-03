@@ -6,7 +6,7 @@
  * 设计目的：
  *   - 让 brain_briefing / auto-recall-hook / brain_search 能看见最近几天的鲜活对话候选，
  *     而不把草稿直接写进 brain.sqlite 正式档案表。
- *   - 过滤纯工具/通道施工流水线（如 AgentLimb、SnapWC、mcp-server.mjs），除非用户明确问及。
+ *   - 过滤纯工具/通道施工流水线（如 MCP 服务、钩子脚本、浏览器通道日志），除非用户明确问及。
  *   - 逐行经 privacyGuard.checkPrivacy 复核，命中红线一律静默丢弃。
  */
 
@@ -16,9 +16,9 @@ const path = require("path");
 const privacyGuard = require("./privacy-guard");
 const brainDb = require("./brain-db");
 
-const MAINT_QUERY_RE = /维护日志|施工日志|瘦身|脚本|重构日志|钩子|mcp|agentlimb|cron|定时任务/i;
+const MAINT_QUERY_RE = /维护日志|施工日志|瘦身|脚本|重构日志|钩子|mcp|cron|定时任务/i;
 const PLUMBING_LINE_RE =
-  /mcp-server\.mjs|Profile-|SnapWC|auto-recall-hook|AGENTS\.md\s*§|javascript_eval|AGENTLIMB_CLIENT_NAME|stdio\s+JSON-RPC|4399|x\/player\/v2|定时任务：2026-12-29/i;
+  /mcp-server\.mjs|Profile-|auto-recall-hook|AGENTS\.md\s*§|javascript_eval|stdio\s+JSON-RPC|定时任务[：:]\s*\d{4}-\d{2}-\d{2}/i;
 // 通用系统运维/施工小节口径：仅在非「维护类查询」时过滤，避免占开场简报额度。
 const PLUMBING_SECTION_RE = /止损检查|画像清理|双端分工|规矩微调|检索修复|提案裁决|备份位置/i;
 const NOTE_QUOTE_RE = /^>\s*(?:本文件为手记补充|候选\s*[≠!=])/;

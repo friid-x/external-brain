@@ -1,0 +1,13 @@
+# 统一按 LF 存储与检出，避免不同平台 clone 后 MANIFEST.json 的哈希校验误报。
+* text=auto eol=lf
+
+# 二进制/资源文件不做行尾转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.sqlite binary
+*.sqlite3 binary

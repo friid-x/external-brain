@@ -16,7 +16,7 @@
     ".scripts/lib/hybrid-search.js": "a2c929ddd6064e4db30cdd42079a65ee043d1a416b21aea59d19963afb722bfd",
     ".scripts/lib/local-embed.js": "21b0785a45106e691ab02f7d14457526af0154271872306c90ba5cbc03d55392",
     ".scripts/lib/privacy-guard.js": "66c3d5b06aedb30224de21b62bbdaabd0b393d2fae0a8203afeafd92f799929a",
-    ".scripts/lib/recent-candidates.js": "cbdbe56cf6137a24fa5e6fd55c389565354e0e7e829db83d03d698509b4fd286",
+    ".scripts/lib/recent-candidates.js": "1d7a24ff732f6dc24c74bbd2124252a9e61a28c4498075ce384ded266099664f",
     ".scripts/lib/search-core.js": "ae52e5c39400c6ac77eb0305e59cc9a68ad3e6a7ad3b22bc1e0934ff76814f36",
     ".scripts/lib/semantic.js": "a6208b1efaa0e8701d53ad25a9e457b5baf9097ad416ca0cfb9955f95c854a0a",
     ".scripts/mcp-probe.js": "c018b23b5e14dfa81fb087ba7a059c251758af80993062cd093b120bde6f5397",
