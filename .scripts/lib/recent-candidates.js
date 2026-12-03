@@ -19,6 +19,10 @@ const brainDb = require("./brain-db");
 const MAINT_QUERY_RE = /维护日志|施工日志|瘦身|脚本|重构日志|钩子|mcp|agentlimb|cron|定时任务/i;
 const PLUMBING_LINE_RE =
   /mcp-server\.mjs|Profile-|SnapWC|auto-recall-hook|AGENTS\.md\s*§|javascript_eval|AGENTLIMB_CLIENT_NAME|stdio\s+JSON-RPC|4399|x\/player\/v2|定时任务：2026-12-29/i;
+// 通用系统运维/施工小节口径：仅在非「维护类查询」时过滤，避免占开场简报额度。
+const PLUMBING_SECTION_RE = /止损检查|画像清理|双端分工|规矩微调|检索修复|提案裁决|备份位置/i;
+const NOTE_QUOTE_RE = /^>\s*(?:本文件为手记补充|候选\s*[≠!=])/;
+const EMPTY_FIELD_RE = /^(?:.{0,12}[：:]\s*)?(?:待补|无|暂无|n\/a)\s*$/i;
 
 const STOP_TERMS = new Set([
   "我的", "你的", "他的", "她的", "我们", "你们", "他们", "自己",
@@ -92,10 +96,16 @@ function parseSections(rawText, allowPlumbing = false) {
   const rawLines = String(rawText || "").split(/\r?\n/);
   const sections = [];
   let current = { heading: "日常记录", lines: [] };
+  let inNoteQuote = false;
 
   const flush = () => {
     if (!current.lines.length) return;
-    if (!allowPlumbing && PLUMBING_LINE_RE.test(current.heading)) return;
+    if (
+      !allowPlumbing &&
+      (PLUMBING_LINE_RE.test(current.heading) || PLUMBING_SECTION_RE.test(current.heading))
+    ) {
+      return;
+    }
     sections.push({ heading: current.heading, lines: current.lines });
   };
 
@@ -104,6 +114,17 @@ function parseSections(rawText, allowPlumbing = false) {
     if (!trimmed) continue;
     if (/^<!--.*-->$/.test(trimmed)) continue;
     if (/^#\s+\d{4}-\d{2}-\d{2}/.test(trimmed)) continue;
+    if (/^#{3,6}\s+/.test(trimmed)) continue; // 三级及以下子标题只是结构杂音
+    if (/^---+$/.test(trimmed)) continue; // 分隔线
+
+    if (NOTE_QUOTE_RE.test(trimmed)) {
+      inNoteQuote = true;
+      continue;
+    }
+    if (inNoteQuote) {
+      if (/^>/.test(trimmed)) continue; // 手记说明性引用块整段跳过
+      inNoteQuote = false;
+    }
 
     const headingMatch = trimmed.match(/^##\s+(.+)$/);
     if (headingMatch) {
@@ -114,7 +135,12 @@ function parseSections(rawText, allowPlumbing = false) {
 
     const line = trimmed.replace(/^-\s+/, "").trim();
     if (!line) continue;
-    if (!allowPlumbing && PLUMBING_LINE_RE.test(line)) continue;
+    if (
+      !allowPlumbing &&
+      (PLUMBING_LINE_RE.test(line) || PLUMBING_SECTION_RE.test(line))
+    ) {
+      continue;
+    }
 
     try {
       const check = privacyGuard.checkPrivacy(line);
@@ -183,6 +209,251 @@ function loadRecentCandidateDigest(vaultDir, opts = {}) {
     items,
     text: outLines.join("\n"),
   };
+}
+
+// ---------- 顶层正式日记：开场摘要 + 实时检索（只读，不入库） ----------
+
+/** 只列顶层 `日记/YYYY-MM-DD-*.md`，不递归子目录；日期降序、同日 mtime 降序。 */
+function listRecentDiaryFiles(vaultDir, days) {
+  const dir = path.join(path.resolve(vaultDir || "."), "日记");
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    return [];
+  }
+
+  const all = [];
+  for (const name of names) {
+    const m = String(name).match(/^(\d{4}-\d{2}-\d{2})-.+\.md$/i);
+    if (!m) continue;
+    const diff = daysAgoLocal(m[1]);
+    if (diff === null || diff < 0 || diff >= days) continue;
+    let mtimeMs = 0;
+    try {
+      mtimeMs = fs.statSync(path.join(dir, name)).mtimeMs;
+    } catch (err) {
+      mtimeMs = 0;
+    }
+    all.push({
+      date: m[1],
+      diff,
+      mtimeMs,
+      name,
+      rel: `日记/${name}`,
+      abs: path.join(dir, name),
+    });
+  }
+  all.sort((a, b) => b.date.localeCompare(a.date) || b.mtimeMs - a.mtimeMs);
+  return all;
+}
+
+function diaryTitle(file) {
+  const raw = String(file.name || "")
+    .replace(/^\d{4}-\d{2}-\d{2}-/, "")
+    .replace(/\.md$/i, "")
+    .trim();
+  return raw || file.date;
+}
+
+function privacyBlocked(text) {
+  try {
+    const check = privacyGuard.checkPrivacy(String(text || ""));
+    return Boolean(check && check.blocked);
+  } catch (err) {
+    return true; // 防火墙异常时保守跳过
+  }
+}
+
+/** 统一清理一行正文：去标记、去空字段、去元数据，逐行过隐私防火墙。 */
+function cleanDiaryLine(trimmed) {
+  if (!trimmed) return "";
+  if (/^#{1,6}\s+/.test(trimmed)) return "";
+  if (/^>/.test(trimmed)) return "";
+  if (/^---+$/.test(trimmed)) return "";
+  if (/^tags\s*:/i.test(trimmed)) return "";
+  if (/\[\[[^\]]+\]\]/.test(trimmed)) return "";
+
+  let line = trimmed.replace(/^-\s+/, "").trim();
+  if (!line || EMPTY_FIELD_RE.test(line)) return "";
+  line = line.replace(/\*\*/g, "").replace(/==/g, "").trim();
+  if (!line || privacyBlocked(line)) return "";
+  return line;
+}
+
+/** 日记正文行（跳过标题 / 引用 / 注释 / 分隔线 / tags / 附件 / 空字段）。 */
+function collectDiaryBodyLines(raw) {
+  const out = [];
+  let inComment = false;
+  let inNoteQuote = false;
+  for (const rawLine of String(raw || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/<!--/.test(trimmed)) {
+      if (!/-->/.test(trimmed)) inComment = true;
+      continue;
+    }
+    if (inComment) {
+      if (/-->/.test(trimmed)) inComment = false;
+      continue;
+    }
+    if (NOTE_QUOTE_RE.test(trimmed)) {
+      inNoteQuote = true;
+      continue;
+    }
+    if (inNoteQuote) {
+      if (/^>/.test(trimmed)) continue;
+      inNoteQuote = false;
+    }
+    const line = cleanDiaryLine(trimmed);
+    if (line) out.push(line);
+  }
+  return out;
+}
+
+/**
+ * 近 days 天顶层正式日记的精简摘要（开场 briefing 用）。
+ * 标题与每行正文均过隐私防火墙，命中红线静默跳过。
+ */
+function loadRecentDiaryDigest(vaultDir, opts = {}) {
+  const days = Math.max(1, Number(opts.days) || 7);
+  const maxItems = Math.max(1, Number(opts.maxItems) || 5);
+  const maxChars = Math.max(80, Number(opts.maxChars) || 650);
+  const files = listRecentDiaryFiles(vaultDir, days);
+  if (!files.length) return { files: [], items: [], text: "" };
+
+  const items = [];
+  const outLines = [];
+  let usedChars = 0;
+
+  for (const file of files) {
+    if (items.length >= maxItems) break;
+    const title = diaryTitle(file);
+    if (privacyBlocked(title)) continue;
+
+    let raw = "";
+    try {
+      raw = fs.readFileSync(file.abs, "utf8");
+    } catch (err) {
+      continue;
+    }
+    const bodyLines = collectDiaryBodyLines(raw);
+    if (!bodyLines.length) continue;
+
+    const summary = clip(
+      bodyLines.slice(0, 3).map((line) => clip(line, 42)).join("；"),
+      125
+    );
+    if (!summary) continue;
+
+    const line = `- [${file.date}] ${title}：${summary}`;
+    const lineChars = Array.from(line).length + (outLines.length ? 1 : 0);
+    if (usedChars + lineChars > maxChars) {
+      if (!outLines.length) {
+        outLines.push(clip(line, maxChars));
+        items.push({ rel: file.rel, date: file.date, title, summary });
+      }
+      break;
+    }
+    outLines.push(line);
+    usedChars += lineChars;
+    items.push({ rel: file.rel, date: file.date, title, summary });
+  }
+
+  return { files: files.map((f) => f.rel), items, text: outLines.join("\n") };
+}
+
+/** 按 `## ` / `### ` 拆节；无小节则整篇作一节。 */
+function splitDiarySections(raw) {
+  const sections = [];
+  let current = { heading: "", lines: [] };
+  for (const rawLine of String(raw || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/<!--/.test(trimmed)) continue;
+
+    const m = trimmed.match(/^#{2,3}\s+(.+)$/);
+    if (m) {
+      if (current.lines.length) sections.push(current);
+      current = { heading: m[1].trim(), lines: [] };
+      continue;
+    }
+    const line = cleanDiaryLine(trimmed);
+    if (line) current.lines.push(line);
+  }
+  if (current.lines.length) sections.push(current);
+  if (!sections.length) sections.push({ heading: "", lines: [] });
+  return sections;
+}
+
+/**
+ * 近 days 天顶层正式日记实时检索：按小节判定命中，
+ * blockTerms 只跳过命中的那一节，绝不整篇误杀。
+ */
+function searchRecentDiaries(vaultDir, query, opts = {}) {
+  const days = Math.max(1, Number(opts.days) || 7);
+  const maxResults = Math.max(1, Number(opts.maxResults) || 3);
+  const blockTerms = Array.isArray(opts.blockTerms) ? opts.blockTerms.filter(Boolean) : [];
+  const terms = extractQueryTerms(query);
+  if (!terms.length) return [];
+
+  const files = listRecentDiaryFiles(vaultDir, days);
+  const hits = [];
+  const seen = new Set();
+
+  for (const file of files) {
+    const title = diaryTitle(file);
+    if (privacyBlocked(title)) continue;
+    if (blockTerms.some((term) => title.includes(term))) continue; // 标题命中才整篇跳过
+
+    let raw = "";
+    try {
+      raw = fs.readFileSync(file.abs, "utf8");
+    } catch (err) {
+      continue;
+    }
+
+    for (const sec of splitDiarySections(raw)) {
+      if (privacyBlocked(sec.heading)) continue;
+      const cleanLines = sec.lines.filter((line) => !privacyBlocked(line));
+      const body = cleanLines.join(" ");
+      // 单节过滤：无关段落提到否决词，只丢这一节，其他节照常参与。
+      if (blockTerms.some((term) => `${sec.heading} ${body}`.includes(term))) continue;
+
+      const combined = `${title} ${sec.heading} ${body}`;
+      const lowerCombined = combined.toLowerCase();
+      let tokenSet;
+      try {
+        tokenSet = new Set(String(brainDb.tokenizeZh(combined) || "").toLowerCase().split(/\s+/));
+      } catch (err) {
+        tokenSet = new Set();
+      }
+      const matched = terms.filter((t) => tokenSet.has(t) || lowerCombined.includes(t));
+      if (!matched.some((t) => Array.from(t).length >= 2)) continue;
+
+      const key = `${file.rel}#${sec.heading}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const recencyBonus = (days - Math.min(days, file.diff)) * 0.02;
+      const matchRatio = matched.length / terms.length + recencyBonus;
+      hits.push({
+        rel: file.rel,
+        date: file.date,
+        title,
+        section: sec.heading,
+        snippet: clip(
+          `${sec.heading ? sec.heading + "：" : ""}${cleanLines.join("；")}`,
+          110
+        ),
+        matched,
+        matchRatio,
+      });
+    }
+  }
+
+  hits.sort((a, b) => b.matchRatio - a.matchRatio || b.date.localeCompare(a.date));
+  return hits.slice(0, maxResults);
 }
 
 function extractQueryTerms(query) {
@@ -376,6 +647,7 @@ function getReviewPromptState(vaultDir, pendingProposalCount = 0) {
 module.exports = {
   MAINT_QUERY_RE,
   PLUMBING_LINE_RE,
+  PLUMBING_SECTION_RE,
   REVIEW_STATE_REL,
   todayLocal,
   addDaysLocal,
@@ -386,4 +658,6 @@ module.exports = {
   getReviewPromptState,
   loadRecentCandidateDigest,
   searchRecentCandidates,
+  loadRecentDiaryDigest,
+  searchRecentDiaries,
 };

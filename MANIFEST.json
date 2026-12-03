@@ -13,13 +13,13 @@
     ".scripts/db-snapshot.js": "0572b4699e7f5c48554fcf679f0ce489366134da49ad6d4837789135d7194358",
     ".scripts/ingest-legacy.js": "48e794117cb64e99c833b665bff8127c7ceb15924658d24a35a82605e2bf306e",
     ".scripts/lib/brain-db.js": "b734ad8abca1bb1e97c00253823613bc3dc91ffe9ab99c46c74854da93ad06d5",
-    ".scripts/lib/hybrid-search.js": "6b25355c2aadb9f7d4853bb568434d3ae24a75301bf3c9031bf8f26aa89b8776",
+    ".scripts/lib/hybrid-search.js": "a2c929ddd6064e4db30cdd42079a65ee043d1a416b21aea59d19963afb722bfd",
     ".scripts/lib/local-embed.js": "21b0785a45106e691ab02f7d14457526af0154271872306c90ba5cbc03d55392",
     ".scripts/lib/privacy-guard.js": "66c3d5b06aedb30224de21b62bbdaabd0b393d2fae0a8203afeafd92f799929a",
-    ".scripts/lib/recent-candidates.js": "59162bba102848a81499a8708acb39b25a908104d22d3d2e74db252aec1f023e",
+    ".scripts/lib/recent-candidates.js": "cbdbe56cf6137a24fa5e6fd55c389565354e0e7e829db83d03d698509b4fd286",
     ".scripts/lib/search-core.js": "ae52e5c39400c6ac77eb0305e59cc9a68ad3e6a7ad3b22bc1e0934ff76814f36",
     ".scripts/lib/semantic.js": "a6208b1efaa0e8701d53ad25a9e457b5baf9097ad416ca0cfb9955f95c854a0a",
-    ".scripts/mcp-probe.js": "6343dfab6c81218353662a24b37410cc54b11ef87e7220d931b703e77469308f",
+    ".scripts/mcp-probe.js": "c018b23b5e14dfa81fb087ba7a059c251758af80993062cd093b120bde6f5397",
     ".scripts/recall.js": "b6590d5a4a7eda89529a801009f827016ca10661aef805e6a7bd80842f40347a",
     ".scripts/render-mirrors.js": "117483a4038c52121e773b1000cda332213cd07fd012111ae164eb45de51795e"
   }

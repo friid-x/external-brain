@@ -468,6 +468,17 @@ async function handleBriefing() {
       }
     }
 
+    const diaryDigest = recentCandidates.loadRecentDiaryDigest(VAULT, {
+      days: 7,
+      maxItems: 5,
+      maxChars: 650,
+    });
+    if (diaryDigest.text) {
+      lines.push("");
+      lines.push("【近7天正式日记（优先核对最新近况，勿用旧卡覆盖）】");
+      lines.push(diaryDigest.text);
+    }
+
     const candidateDigest = recentCandidates.loadRecentCandidateDigest(VAULT, { days: 2, maxChars: 420 });
     if (candidateDigest.text) {
       lines.push("");
@@ -488,6 +499,7 @@ async function handleBriefing() {
       vetoes,
       recent_status: recentStatus,
       life_prefs_and_ttl: lifePrefs,
+      recent_diaries: diaryDigest.items,
       recent_candidates: candidateDigest.items,
       review_prompt: reviewPrompt,
       stale,
@@ -560,7 +572,56 @@ function inDateRange(dateStr, from, to) {
   return true;
 }
 
-function formatEvidencePack(query, results, topScore, dateFrom, dateTo, vetoNotice) {
+const WANTS_HISTORY_RE = /以前|过去|原本|原来|旧结论|废弃|作废|变化|改过|历史|superseded/i;
+
+function isEntryMirrorRef(rel) {
+  return hybrid.ENTRY_MIRROR_REFS.has(path.basename(String(rel || "")));
+}
+
+function daysSinceLocal(dateStr) {
+  const d = validIsoDate(dateStr);
+  if (!d) return null;
+  const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  return Math.floor((today - target) / 86400000);
+}
+
+/** core.rank 非卡片命中的温和新鲜度加成；历史查询与卡片一律不加。 */
+function mildRecencyMultiplier(dateStr, isCard, wantsHistory) {
+  if (isCard || wantsHistory) return 1.0;
+  const diff = daysSinceLocal(dateStr);
+  if (diff === null) return 1.0;
+  if (diff <= 3) return 1.35;
+  if (diff <= 7) return 1.25;
+  if (diff <= 14) return 1.10;
+  return 1.0;
+}
+
+/** 近 days 天顶层日记中，落在日期过滤范围内且日期最新的那篇日期。 */
+function latestDiaryDateInRange(vaultDir, days, from, to) {
+  const dir = path.join(path.resolve(vaultDir || VAULT), "日记");
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    return null;
+  }
+  let latest = null;
+  for (const name of names) {
+    const m = String(name).match(/^(\d{4}-\d{2}-\d{2})-.+\.md$/i);
+    if (!m) continue;
+    const date = m[1];
+    const diff = daysSinceLocal(date);
+    if (diff === null || diff < 0 || diff >= days) continue;
+    if (!inDateRange(date, from, to)) continue;
+    if (!latest || date > latest) latest = date;
+  }
+  return latest;
+}
+
+function formatEvidencePack(query, results, topScore, dateFrom, dateTo, vetoNotice, latestDiaryDate) {
   const rangeTip = dateFrom || dateTo ? `（日期 ${dateFrom || "*"} ~ ${dateTo || "*"}）` : "";
   // 硬否决提醒必须进纯文本：很多客户端只读 content 里的 text，不看 structuredContent，
   // 只塞进 vetoes 字段等于对它们不存在。
@@ -601,21 +662,40 @@ function formatEvidencePack(query, results, topScore, dateFrom, dateTo, vetoNoti
     }
   }
 
+  // 本次命中的非卡片条目（对话候选 + 正式日记与笔记）的最新有效日期；
+  // 与近 7 天日记最新日期取较新者，用来标出「已被新近况盖过」的旧卡。
+  let latestFreshDate = validIsoDate(String(latestDiaryDate || "").slice(0, 10));
+  for (const r of [...buckets.candidates, ...buckets.notes]) {
+    const d = validIsoDate(String(r.date || "").slice(0, 10));
+    if (d && (!latestFreshDate || d > latestFreshDate)) latestFreshDate = d;
+  }
+
   const lines = [`检索「${query}」${rangeTip}命中 ${results.length} 条（最高分 ${topScore}）。`];
-  const pushSection = (title, items) => {
+  const pushSection = (title, items, isCardSection) => {
     if (!items.length) return;
     lines.push("");
     lines.push(title);
     for (const r of items) {
-      lines.push(`- [${r.date || "长期"}] ${r.rel} [${r.score}] ${r.snippet || ""}`);
+      const cardDate = validIsoDate(String(r.date || "").slice(0, 10));
+      const warn =
+        isCardSection &&
+        String(r.rel || "").startsWith("卡/") &&
+        cardDate &&
+        latestFreshDate &&
+        cardDate < latestFreshDate
+          ? `（⚠️ 复核停在 ${cardDate}，已有 ${latestFreshDate} 新近况，现状以下方新记录为准）`
+          : "";
+      lines.push(`- [${r.date || "长期"}] ${r.rel} [${r.score}] ${r.snippet || ""}${warn}`);
     }
   };
-  pushSection("【核心结论与人物/偏好卡】", buckets.cards);
-  pushSection("【近30天对话候选】", buckets.candidates);
-  pushSection("【正式日记与笔记】", buckets.notes);
-  pushSection("【历史聊天原话】", buckets.chats);
+  pushSection("【核心结论与人物/偏好卡】", buckets.cards, true);
+  pushSection("【近30天对话候选】", buckets.candidates, false);
+  pushSection("【正式日记与笔记】", buckets.notes, false);
+  pushSection("【历史聊天原话】", buckets.chats, false);
   lines.push("");
-  lines.push("核对提示：若不同日期记录冲突，以最新日期与现行卡为准；标有 superseded 的旧结论不作当前观点；库里没查到的直说没有。");
+  lines.push(
+    "核对提示：若旧卡与近 7 天日记 / 对话候选冲突，现状以最新日期记录为准，绝不拿旧卡覆盖新近况；标有 superseded 的旧结论不作当前观点；库里没查到的直说没有。"
+  );
   return (vetoLine || "") + lines.join("\n");
 }
 
@@ -657,6 +737,8 @@ async function handleSearch(args) {
   let forbiddenFiltered = 0;
   const allowMaint =
     Boolean(args && args.include_maint === true) || recentCandidates.MAINT_QUERY_RE.test(query);
+  const entryQuery = hybrid.ENTRY_QUERY_RE.test(query);
+  const wantsHistory = WANTS_HISTORY_RE.test(query);
 
   // 词法检索（search-core.rank）
   try {
@@ -667,20 +749,30 @@ async function handleSearch(args) {
         continue;
       }
       if (!allowMaint && String(r.rel || "").includes("_AI维护日志")) continue;
-      const haystack = `${r.rel} ${r.body || ""} ${(r.bestChunk && r.bestChunk.snippet) || ""}`;
-      if (blockTerms.some((term) => haystack.includes(term))) continue;
+      if (!entryQuery && isEntryMirrorRef(r.rel)) continue;
+      const snippet = (r.bestChunk && r.bestChunk.snippet) || r.body || "";
+      // 否决词只查 rel 与实际返回片段，不再拿整篇 body 误杀新近况。
+      if (blockTerms.some((term) => String(r.rel).includes(term) || String(snippet).includes(term))) {
+        continue;
+      }
       if (blockedPaths.has(String(r.rel || ""))) {
         quarantine.filtered_count++;
         continue;
       }
       const itemDate = recall.extractDate(r.rel);
       if (!inDateRange(itemDate, dateFrom, dateTo)) continue;
-      const snippet =
-        (r.bestChunk && r.bestChunk.snippet) || r.body || "";
+      const relStr = String(r.rel || "");
+      const isCardHit =
+        Boolean(r.card) ||
+        relStr.startsWith("卡/") ||
+        relStr.startsWith("档案/人物/") ||
+        relStr === "档案/生活偏好与临时状态.md";
+      const boosted =
+        Number(r.score || 0) * mildRecencyMultiplier(itemDate, isCardHit, wantsHistory);
       byRel.set(r.rel, {
         rel: r.rel,
         name: r.name,
-        score: +Number(r.score || 0).toFixed(2),
+        score: +(Number.isFinite(boosted) ? boosted : 0).toFixed(2),
         matched: (r.matched || []).slice(0, 8),
         date: itemDate,
         section: r.bestChunk ? r.bestChunk.heading : r.name,
@@ -707,6 +799,7 @@ async function handleSearch(args) {
       blockTerms,
       dateFrom,
       dateTo,
+      recencyBoost: true,
     });
     if (hybridHits && hybridHits.meta) hybridMeta = hybridHits.meta;
     const hybridMax = hybridHits.length ? Math.max(...hybridHits.map((h) => Number(h.score) || 0)) : 0;
@@ -715,6 +808,7 @@ async function handleSearch(args) {
         forbiddenFiltered++;
         continue;
       }
+      if (!entryQuery && isEntryMirrorRef(h.display_ref)) continue;
       if (
         blockTerms.some(
           (term) => String(h.snippet || "").includes(term) || String(h.display_ref || "").includes(term)
@@ -792,12 +886,62 @@ async function handleSearch(args) {
     logStderr(`recentCandidates: ${err && err.message ? err.message : String(err)}`);
   }
 
+  const latestDiaryDate = latestDiaryDateInRange(VAULT, 7, dateFrom, dateTo);
+
+  // 合并近 7 天正式日记：实时读顶层日记文件，刚写完未入库也能搜到。
+  try {
+    const diaryHits = recentCandidates.searchRecentDiaries(VAULT, query, {
+      days: 7,
+      maxResults: 3,
+      blockTerms,
+    });
+    for (const dh of diaryHits) {
+      if (!inDateRange(dh.date, dateFrom, dateTo)) continue;
+      if (blockedPaths.has(dh.rel)) continue;
+      if (
+        blockTerms.some(
+          (term) => String(dh.snippet).includes(term) || String(dh.title).includes(term)
+        )
+      ) {
+        continue;
+      }
+      const diaryScore = +(cardBase * (0.55 + 0.35 * Math.min(1, dh.matchRatio))).toFixed(2);
+      const previous = byRel.get(dh.rel);
+      if (previous) {
+        if (diaryScore > Number(previous.score || 0)) previous.score = diaryScore;
+        continue;
+      }
+      byRel.set(dh.rel, {
+        rel: dh.rel,
+        name: dh.title || dh.date,
+        score: diaryScore,
+        matched: dh.matched,
+        date: dh.date,
+        section: dh.section,
+        snippet: `[近7天正式日记] ${dh.snippet}`,
+        card: false,
+        tier_weight: 1,
+        from: "recent_diary",
+      });
+    }
+  } catch (err) {
+    logStderr(`recentDiaries: ${err && err.message ? err.message : String(err)}`);
+  }
+
   const results = [...byRel.values()]
     .sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel))
     .slice(0, top);
   const topScore = results.length ? results[0].score : 0;
 
-  const text = formatEvidencePack(query, results, topScore, dateFrom, dateTo, vetoNotice);
+  const text = formatEvidencePack(
+    query,
+    results,
+    topScore,
+    dateFrom,
+    dateTo,
+    vetoNotice,
+    latestDiaryDate
+  );
 
   return okResult(text, {
     query,

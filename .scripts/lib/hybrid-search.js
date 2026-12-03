@@ -25,6 +25,10 @@ const { embedText, isEmbedAvailable, DIMS, MODEL_ID } = require("./local-embed")
 const REAL_VAULT = path.resolve(__dirname, "..", "..");
 const CARD_SLUGS = ["work_money", "music", "health"];
 
+// 常驻镜像入口文件默认不占检索坑位；查询明确问及入口/镜像规则时才放行。
+const ENTRY_MIRROR_REFS = new Set(["AGENTS.md", "GEMINI.md", "CLAUDE.md"]);
+const ENTRY_QUERY_RE = /AGENTS|GEMINI|CLAUDE|唯一入口|入口文件|镜像规则/i;
+
 /** 只给个人向提问做词面扩展，不改变原查询，只补 FTS 检索词。 */
 const EXPANSIONS = [
   { re: /开朗|外向|内向|腼腆|性格|社交/, terms: ["社交", "腼腆", "精力", "性格"] },
@@ -290,6 +294,23 @@ function validDateStr(s) {
   return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : null;
 }
 
+/** 可选的时间新鲜度系数：卡片、历史查询、无合法日期一律 1.0。 */
+function recencyMultiplier(dateStr, isCard, wantsHistory) {
+  if (isCard || wantsHistory) return 1.0;
+  const date = validDateStr(dateStr);
+  if (!date) return 1.0;
+  const m = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  const diff = Math.floor((today - target) / 86400000);
+  if (diff <= 3) return 1.65;
+  if (diff <= 7) return 1.45;
+  if (diff <= 14) return 1.20;
+  if (diff <= 30) return 1.05;
+  return 1.0;
+}
+
 /**
  * @param {string} query
  * @param {object} [opts]
@@ -304,6 +325,7 @@ function validDateStr(s) {
 async function hybridSearch(query, opts = {}) {
   const top = Math.max(1, Number(opts.top) || 10);
   const includeMaint = opts.includeMaint === true;
+  const recencyBoost = opts.recencyBoost === true;
   const blockTerms = Array.isArray(opts.blockTerms) ? opts.blockTerms.filter(Boolean) : [];
   const dateFrom = validDateStr(opts.dateFrom);
   const dateTo = validDateStr(opts.dateTo);
@@ -423,12 +445,14 @@ async function hybridSearch(query, opts = {}) {
     }
 
     const wantsHistory = WANTS_HISTORY_RE.test(String(query || ""));
+    const entryQuery = ENTRY_QUERY_RE.test(String(query || ""));
     const metaCache = new Map();
     const fused = [];
     for (const [id, chunk] of chunkById) {
       const displayRef = String(chunk.display_ref || "");
       if (!displayRef) continue;
       if (!includeMaint && displayRef.includes("_AI维护日志")) continue;
+      if (!entryQuery && ENTRY_MIRROR_REFS.has(path.basename(displayRef))) continue;
 
       const text = String(chunk.chunk_text || "");
       if (blockTerms.some((term) => text.includes(term) || displayRef.includes(term))) continue;
@@ -439,10 +463,17 @@ async function hybridSearch(query, opts = {}) {
       const ftsRank = filtered.ftsZero ? 0 : (ftsRankById.get(id) || 0);
       const vecRank = vecRankById.get(id) || 0;
       const tier = Number(chunk.tier_weight) || 1;
-      const score =
+      let score =
         ((ftsRank ? 1.0 / (60 + ftsRank) : 0) +
           (vecRank ? (1.2 * filtered.vecScale) / (60 + vecRank) : 0)) *
         tier;
+      if (recencyBoost) {
+        score *= recencyMultiplier(
+          String(chunk.event_date || ""),
+          displayRef.startsWith("卡/"),
+          wantsHistory
+        );
+      }
       if (!score) continue;
 
       fused.push({
@@ -555,6 +586,9 @@ function listPilotCardFronts(vault) {
 module.exports = {
   REAL_VAULT,
   CARD_SLUGS,
+  ENTRY_MIRROR_REFS,
+  ENTRY_QUERY_RE,
+  recencyMultiplier,
   hybridSearch,
   listPilotCardFronts,
   expandQuery: words,
