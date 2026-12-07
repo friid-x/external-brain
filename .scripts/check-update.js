@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+"use strict";
+
+/**
+ * check-update.js —— 检查模板库是否有新版本，结果写到 .brain/update-cache.json
+ *
+ * 用法：
+ *   node .scripts/check-update.js            # 24h 内不重复联网；有新版才落缓存
+ *   node .scripts/check-update.js --force    # 强制联网
+ *   node .scripts/check-update.js --diff     # 附带「哪些文件可覆盖 / 你改过哪些」两份清单
+ *   node .scripts/check-update.js --dismiss 0.1.7   # 用户说「知道了」，这版不再提醒
+ *
+ * 设计约束：
+ *   1. 只读公开文件，不上报任何数据。
+ *   2. 任何失败（断网、404、JSON 坏、无 fetch）都静默退出，退出码 0，旧缓存不动。
+ *   3. 只写 .brain/update-cache.json 一个文件；不碰数据库、不改笔记。
+ */
+
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+
+const VAULT = path.resolve(__dirname, "..");
+const CACHE_FILE = path.join(VAULT, ".brain", "update-cache.json");
+const VERSION_FILE = path.join(VAULT, "VERSION");
+const MANIFEST_FILE = path.join(VAULT, "MANIFEST.json");
+
+const REPO = "friid-x/external-brain";
+const SOURCES = [
+  `https://raw.githubusercontent.com/${REPO}/main/version.json`,
+  `https://cdn.jsdelivr.net/gh/${REPO}@main/version.json`,
+];
+const MANIFEST_SOURCES = [
+  `https://raw.githubusercontent.com/${REPO}/main/MANIFEST.json`,
+  `https://cdn.jsdelivr.net/gh/${REPO}@main/MANIFEST.json`,
+];
+
+const THROTTLE_MS = 24 * 3600 * 1000;
+const TIMEOUT_MS = 3000;
+const LIST_LIMIT = 12;
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch (err) {
+    return "";
+  }
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    return null;
+  }
+}
+
+function writeCache(data) {
+  try {
+    fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
+    fs.writeFileSync(CACHE_FILE, JSON.stringify(data, null, 2), "utf8");
+  } catch (err) {
+    // 写不进去就算了，不影响对话
+  }
+}
+
+function cmpVersion(a, b) {
+  const pa = String(a || "0").split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0").split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+async function fetchJson(urls) {
+  if (typeof fetch !== "function") {
+    debug("no fetch in this node runtime");
+    return null;
+  }
+  for (const url of urls) {
+    let timer = null;
+    try {
+      const controller = new AbortController();
+      timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { "cache-control": "no-cache" },
+      });
+      if (!res || !res.ok) {
+        debug(`http ${res ? res.status : "?"} ${url}`);
+        continue;
+      }
+      const data = await res.json();
+      if (data && data.version) return data;
+      debug(`no version field ${url}`);
+    } catch (err) {
+      debug(`${err && err.name}: ${err && err.message} ${url}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+function debug(message) {
+  if (process.env.BRAIN_UPDATE_DEBUG) {
+    try {
+      process.stderr.write(`[check-update] ${message}\n`);
+    } catch (err) {
+      // ignore
+    }
+  }
+}
+
+function sha256(file) {
+  try {
+    return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  } catch (err) {
+    return null;
+  }
+}
+
+function buildDiff(remoteManifest) {
+  const localManifest = readJson(MANIFEST_FILE);
+  const localFiles = (localManifest && localManifest.files) || {};
+  const remoteFiles = (remoteManifest && remoteManifest.files) || {};
+  const safe = [];
+  const modified = [];
+  const added = [];
+
+  for (const relPath of Object.keys(remoteFiles)) {
+    const abs = path.join(VAULT, relPath);
+    if (!fs.existsSync(abs)) {
+      added.push(relPath);
+      continue;
+    }
+    const actual = sha256(abs);
+    const baseline = localFiles[relPath];
+    // 本地文件与「你当初装的那版」注册的哈希一致 => 你没动过，可安全覆盖
+    if (baseline && actual && actual === baseline) safe.push(relPath);
+    else modified.push(relPath);
+  }
+
+  const trim = (list) => list.slice(0, LIST_LIMIT);
+  return {
+    safeToReplace: trim(safe),
+    modifiedByUser: trim(modified),
+    newFiles: trim(added),
+    safeCount: safe.length,
+    modifiedCount: modified.length,
+    newCount: added.length,
+  };
+}
+
+function argValue(flag) {
+  const idx = process.argv.indexOf(flag);
+  if (idx === -1) return null;
+  const next = process.argv[idx + 1];
+  return next && !next.startsWith("--") ? next : "";
+}
+
+async function main() {
+  const local = readText(VERSION_FILE);
+  if (!local) return;
+
+  const cache = readJson(CACHE_FILE) || {};
+  const dismissedArg = argValue("--dismiss");
+
+  if (dismissedArg) {
+    cache.dismissed = dismissedArg;
+    cache.local = cache.local || local;
+    writeCache(cache);
+    return;
+  }
+
+  const force = process.argv.includes("--force");
+  const wantDiff = process.argv.includes("--diff");
+  const checkedAt = cache.checkedAt ? Date.parse(cache.checkedAt) : 0;
+  const fresh = checkedAt && Date.now() - checkedAt < THROTTLE_MS;
+
+  if (fresh && !force) {
+    if (process.argv.includes("--json")) process.stdout.write(JSON.stringify(cache));
+    return;
+  }
+
+  const override = String(process.env.BRAIN_UPDATE_URL || "").trim();
+  const remoteInfo = override ? await fetchJson([override]) : await fetchJson(SOURCES);
+
+  // 拿不到远端：保留旧缓存，什么都不写（断网是常态，不该让缓存变成噪音）
+  if (!remoteInfo) {
+    if (process.argv.includes("--json")) process.stdout.write(JSON.stringify(cache));
+    return;
+  }
+
+  const remote = String(remoteInfo.version || "").trim();
+  if (!remote) return;
+
+  const stale = cmpVersion(remote, local) > 0;
+  const samePending = cache.stale && cache.remote === remote;
+  const next = {
+    checkedAt: new Date().toISOString(),
+    local,
+    remote,
+    releasedAt: remoteInfo.date || null,
+    notes: remoteInfo.notes || null,
+    stale,
+    dismissed: cache.dismissed === remote ? cache.dismissed : null,
+    firstSeenAt: stale && samePending ? cache.firstSeenAt || new Date().toISOString() : stale ? new Date().toISOString() : null,
+    diff: stale ? cache.diff || null : null,
+  };
+
+  if (stale && wantDiff) {
+    const remoteManifest = await fetchJson(MANIFEST_SOURCES);
+    if (remoteManifest) next.diff = buildDiff(remoteManifest);
+  }
+
+  writeCache(next);
+  if (process.argv.includes("--json")) process.stdout.write(JSON.stringify(next));
+}
+
+main().catch(() => {}).finally(() => process.exit(0));

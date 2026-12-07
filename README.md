@@ -8,6 +8,10 @@
 
 <h3 align="center">把记忆留在自己手里，让接上它的 AI 一开口就认识你。</h3>
 
+<p align="center">
+  <sub>当前 <b>v0.1.7</b>（2026-12-07）｜<a href="https://github.com/friid-x/external-brain/releases">最新版</a> · <a href="CHANGELOG.md">更新日志</a>｜落后了让 AI 跑 <code>node .scripts/check-update.js</code></sub>
+</p>
+
 ---
 
 ## 为什么做这个
@@ -249,6 +253,38 @@
 
 以下内容留给想手动配置、了解原理或参与改进的朋友，普通用户不用看。
 
+### 接入自动召回钩子（解决 AI 想不起来查库）
+
+MCP 接通只解决「AI 能查库」，不保证「AI 记得去查」。新对话里它常直接凭客户端自带的历史画像开口，结果说的还是过期信息。
+
+`.scripts/user-prompt-recall-hook.js` 就是补这一环：它按 Claude Code / CodeBuddy / WorkBuddy 通用的 `UserPromptSubmit` 协议工作，每次用户提交问题时，从 stdin 收到 `{ prompt, cwd }`，自动把真库的硬否决、最近状态、近两天聊过的内容和命中的库内线索拼进 `additionalContext`；有待裁决提案时顺带提醒一句。纯闲聊、极短应答、库外目录一律返回 `{}`，不会打扰。
+
+配置写进**用户级** `settings.json`（WorkBuddy 通常在 `~/.workbuddy/settings.json`，Claude Code 在 `~/.claude/settings.json`，路径按脚本实际位置改）：
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"D:/我的大脑/.scripts/user-prompt-recall-hook.js\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+保存后完全退出客户端重开。钩子只读 `brain.sqlite`，读不到就降级读库根 `_否决.md` / `_近期.md`；脚本路径与库根都由 `__dirname` 动态推导，不写死绝对路径，也不产生任何调试日志。
+
+两条实测避坑：
+
+1. **钩子要挂在用户级 `settings.json`。** 项目级 `settings.json` 实测可能不触发；脚本自带 `cwd` 隔离，只在本库目录内生效，挂用户级不会污染其他项目。
+2. **建议关掉客户端自带的云端自动记忆。** 过期画像容易和外置大脑真库冲突；真库优先级更高，但把旧画像留着只会增加干扰。
+
 <details>
 <summary><b>手动安装与 MCP 配置</b></summary>
 
@@ -311,6 +347,7 @@ node setup.js --gen-manifest       # 发版前重算 MANIFEST.json 哈希清单�
 | `AGENTS.md` / `GEMINI.md` / `_近期.md` / `_否决.md` | 从数据库单向生成的镜像摘要 | **不要手改**，下次生成会覆盖 |
 | `.brain/brain.sqlite` | 本地 SQLite 记忆与检索库 | 靠脚本读写，不手动编辑 |
 | `.scripts/` | 同步、检索、镜像与 MCP 服务脚本 | 一般不用动 |
+| `.scripts/user-prompt-recall-hook.js` | 通用自动召回钩子：提交问题时自动把真库上下文送给 AI | 按需在用户级 `settings.json` 里启用 |
 | `.runtime/` | 只有走「自动装便携版 Node」时才会出现，放的是一份独立 Node | 别删，删了得重装；备份时可以排除它 |
 | `examples/` | 脱敏样例，加真跑出来的产出，供你先看效果 | 看完可以整个删掉，不影响运行 |
 | `IMPORT-CHAT.md` | 微信 / QQ 聊天记录筛选、脱敏与导入指南 | 给 AI 照着执行即可 |
