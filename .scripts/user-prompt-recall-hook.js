@@ -22,11 +22,13 @@ const path = require("path");
 const VAULT = path.resolve(__dirname, "..");
 const VETO_FILE = path.join(VAULT, "_否决.md");
 const RECENT_FILE = path.join(VAULT, "_近期.md");
+const UPDATE_CACHE_FILE = path.join(VAULT, ".brain", "update-cache.json");
 
 const INJECT_LIMIT = 1350;
 const MIN_SCORE = 6.5;
 const PERSONAL_MIN_SCORE = 5.5;
 const STALE_HOURS = 48;
+const VERSION_NOTICE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 // 只保留通用个人线索词，不含任何特定职业 / 场景 / 设备词汇
 const PERSONAL_CUE_RE = /我|以前|之前|上次|最近|记得|未来|决定|工作|健康|计划|该怎么/;
@@ -163,6 +165,23 @@ function readStatusFile() {
   }
 }
 
+function readVersionNotice() {
+  try {
+    const cache = JSON.parse(fs.readFileSync(UPDATE_CACHE_FILE, "utf8"));
+    if (!cache || !cache.stale || !cache.local || !cache.remote) return null;
+    if (cache.dismissed && cache.dismissed === cache.remote) return null;
+    const seenAt = Date.parse(cache.firstSeenAt || cache.checkedAt || "");
+    if (!seenAt || Date.now() - seenAt > VERSION_NOTICE_MAX_AGE_MS) return null;
+    return (
+      `【版本】本地 v${cache.local}｜最新 v${cache.remote}。` +
+      `第一句顺口提一句「库有新版本，要不要我帮你更新」；` +
+      `用户说「知道了」就运行 node .scripts/check-update.js --dismiss ${cache.remote}，之后不再提。不催、不展开清单。`
+    );
+  } catch (err) {
+    return null;
+  }
+}
+
 function searchChunks(db, terms) {
   const empty = { terms, hitCount: 0, topScore: 0, items: [] };
   if (!terms.length) return empty;
@@ -247,6 +266,7 @@ function loadContext(terms) {
     statusText: null,
     recentDigest: null,
     pendingProposals: [],
+    versionNotice: readVersionNotice(),
     search: null,
   };
   let db = null;
@@ -333,6 +353,11 @@ function buildMessage(ctx, userText) {
   if (ctx.statusText) {
     lines.push("");
     lines.push(`【最近状态】${ctx.statusText}`);
+  }
+
+  if (ctx.versionNotice) {
+    lines.push("");
+    lines.push(ctx.versionNotice);
   }
 
   if (ctx.recentDigest && ctx.recentDigest.text) {
