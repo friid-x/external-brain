@@ -64,16 +64,37 @@ function writeCache(data) {
   }
 }
 
+// 版本号解析：去掉前导 v/V，数字部分单独比；-beta / -rc 之类算预发布，
+// 比同数字的正式版旧。原来按 [.+-] 一起切会把 "v1" 读成 NaN→0，漏报更新。
+function parseVersion(v) {
+  const s = String(v || "0").trim().toLowerCase().replace(/^v/, "");
+  const dash = s.indexOf("-");
+  const core = dash === -1 ? s : s.slice(0, dash);
+  const pre = dash === -1 ? "" : s.slice(dash + 1);
+  const nums = core.split(".").map((n) => parseInt(n, 10) || 0);
+  return { nums, pre };
+}
+
 function cmpVersion(a, b) {
-  const pa = String(a || "0").split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || "0").split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  const len = Math.max(pa.nums.length, pb.nums.length);
   for (let i = 0; i < len; i += 1) {
-    const x = pa[i] || 0;
-    const y = pb[i] || 0;
+    const x = pa.nums[i] || 0;
+    const y = pb.nums[i] || 0;
     if (x !== y) return x > y ? 1 : -1;
   }
-  return 0;
+  // 数字部分相同：正式版 > 预发布版
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  // 两边都预发布：把 beta2 / beta10 拆成「文字 + 数字」，数字按数值比
+  const ma = /^([a-z]*)(\d*)$/.exec(pa.pre) || [pa.pre, pa.pre, ""];
+  const mb = /^([a-z]*)(\d*)$/.exec(pb.pre) || [pb.pre, pb.pre, ""];
+  if (ma[1] !== mb[1]) return ma[1] < mb[1] ? -1 : 1;
+  const na = parseInt(ma[2], 10) || 0;
+  const nb = parseInt(mb[2], 10) || 0;
+  return na === nb ? 0 : na > nb ? 1 : -1;
 }
 
 // 多个源同时问，取版本号最高的那个：
@@ -193,7 +214,11 @@ async function main() {
   const dismissedArg = argValue("--dismiss");
 
   if (dismissedArg) {
-    cache.dismissed = dismissedArg;
+    // 用户可能手打成 v1.2；统一存成缓存里的 remote 原值，保证读取端 === 能对上
+    cache.dismissed =
+      cache.remote && cmpVersion(dismissedArg, cache.remote) === 0
+        ? cache.remote
+        : dismissedArg;
     cache.local = cache.local || local;
     writeCache(cache);
     return;
@@ -231,7 +256,7 @@ async function main() {
     releasedAt: remoteInfo.date || null,
     notes: remoteInfo.notes || null,
     stale,
-    dismissed: cache.dismissed === remote ? cache.dismissed : null,
+    dismissed: cache.dismissed && cmpVersion(cache.dismissed, remote) === 0 ? remote : null,
     firstSeenAt: stale && samePending ? cache.firstSeenAt || new Date().toISOString() : stale ? new Date().toISOString() : null,
     diff: stale ? cache.diff || null : null,
   };
