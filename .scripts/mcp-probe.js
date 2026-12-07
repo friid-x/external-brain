@@ -494,6 +494,17 @@ async function handleBriefing() {
       );
     }
 
+    try {
+      const updateStatus = require("./lib/update-status");
+      const notice = updateStatus.formatUpdateNotice(updateStatus.readUpdateStatus(VAULT), VAULT);
+      if (notice) {
+        lines.push("");
+        lines.push(notice);
+      }
+    } catch (err) {
+      // 没装这个库 / 缓存坏，都不影响简报
+    }
+
     return okResult(lines.join("\n"), {
       profile,
       vetoes,

@@ -9,7 +9,7 @@
 <h3 align="center">把记忆留在自己手里，让接上它的 AI 一开口就认识你。</h3>
 
 <p align="center">
-  <sub>当前 <b>v0.1.7</b>（2026-12-07）｜<a href="https://github.com/friid-x/external-brain/releases">最新版</a> · <a href="CHANGELOG.md">更新日志</a>｜落后了让 AI 跑 <code>node .scripts/check-update.js</code></sub>
+  <sub>当前 <b>v0.1.8</b>（2026-12-07）｜<a href="https://github.com/friid-x/external-brain/releases">最新版</a> · <a href="CHANGELOG.md">更新日志</a>｜落后了让 AI 跑 <code>node .scripts/check-update.js</code></sub>
 </p>
 
 ---

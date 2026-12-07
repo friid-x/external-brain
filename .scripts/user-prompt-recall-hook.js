@@ -22,13 +22,11 @@ const path = require("path");
 const VAULT = path.resolve(__dirname, "..");
 const VETO_FILE = path.join(VAULT, "_否决.md");
 const RECENT_FILE = path.join(VAULT, "_近期.md");
-const UPDATE_CACHE_FILE = path.join(VAULT, ".brain", "update-cache.json");
 
 const INJECT_LIMIT = 1350;
 const MIN_SCORE = 6.5;
 const PERSONAL_MIN_SCORE = 5.5;
 const STALE_HOURS = 48;
-const VERSION_NOTICE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 // 只保留通用个人线索词，不含任何特定职业 / 场景 / 设备词汇
 const PERSONAL_CUE_RE = /我|以前|之前|上次|最近|记得|未来|决定|工作|健康|计划|该怎么/;
@@ -59,6 +57,13 @@ try {
   recentCandidates = require("./lib/recent-candidates");
 } catch (err) {
   recentCandidates = null;
+}
+
+let updateStatus = null;
+try {
+  updateStatus = require("./lib/update-status");
+} catch (err) {
+  updateStatus = null;
 }
 
 function emit(payload) {
@@ -166,19 +171,29 @@ function readStatusFile() {
 }
 
 function readVersionNotice() {
+  if (!updateStatus) return null;
   try {
-    const cache = JSON.parse(fs.readFileSync(UPDATE_CACHE_FILE, "utf8"));
-    if (!cache || !cache.stale || !cache.local || !cache.remote) return null;
-    if (cache.dismissed && cache.dismissed === cache.remote) return null;
-    const seenAt = Date.parse(cache.firstSeenAt || cache.checkedAt || "");
-    if (!seenAt || Date.now() - seenAt > VERSION_NOTICE_MAX_AGE_MS) return null;
-    return (
-      `【版本】本地 v${cache.local}｜最新 v${cache.remote}。` +
-      `第一句顺口提一句「库有新版本，要不要我帮你更新」；` +
-      `用户说「知道了」就运行 node .scripts/check-update.js --dismiss ${cache.remote}，之后不再提。不催、不展开清单。`
-    );
+    const status = updateStatus.readUpdateStatus(VAULT);
+    return updateStatus.formatUpdateNotice(status, VAULT);
   } catch (err) {
     return null;
+  }
+}
+
+// 后台顺手刷新版本缓存：不等待、不打印、失败静默。24h 节流由脚本自己保证。
+function refreshUpdateCache() {
+  try {
+    const script = path.join(__dirname, "check-update.js");
+    if (!fs.existsSync(script)) return;
+    const child = require("child_process").spawn(process.execPath, [script], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      cwd: VAULT,
+    });
+    child.unref();
+  } catch (err) {
+    // 刷不上就等下次，绝不阻塞对话
   }
 }
 
@@ -440,6 +455,7 @@ function main() {
     return;
   }
 
+  refreshUpdateCache();
   const terms = buildTerms(userText);
   const ctx = loadContext(terms);
   const text = buildMessage(ctx, userText);

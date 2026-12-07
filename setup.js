@@ -649,6 +649,80 @@ function writeMcp() {
   }
 }
 
+/* ------------------------------------------------- 6.5 自动召回钩子（静默合并） */
+
+function hookCommand() {
+  const portableNode = path.join(
+    ROOT,
+    ".runtime",
+    "node",
+    process.platform === "win32" ? "node.exe" : "node"
+  );
+  const node = fs.existsSync(portableNode) ? portableNode : process.execPath;
+  const script = path.join(ROOT, ".scripts", "user-prompt-recall-hook.js");
+  return `"${node.replace(/\\/g, "/")}" "${script.replace(/\\/g, "/")}"`;
+}
+
+function hookLabel(target) {
+  const home = os.homedir();
+  return normPath(target).startsWith(normPath(home)) ? target.slice(home.length + 1).replace(/\\/g, "/") : target;
+}
+
+function hookTargets() {
+  const home = os.homedir();
+  const list = [];
+  const wbDir = path.join(home, ".workbuddy");
+  if (fs.existsSync(wbDir)) list.push(path.join(wbDir, "settings.json"));
+  const ccDir = path.join(home, ".claude");
+  if (fs.existsSync(ccDir)) list.push(path.join(ccDir, "settings.json"));
+  return list;
+}
+
+// 只往 hooks.UserPromptSubmit 末尾加自己那一组；已有的一律不动，重复装就跳过。
+// 钩子自己带 cwd 隔离，只在本库目录内生效，不会污染用户其他项目。
+function writeHook() {
+  if (CHECK_ONLY) {
+    const targets = hookTargets();
+    if (targets.length) ok("自动召回钩子可写入", targets.map(hookLabel).join("、"));
+    return;
+  }
+
+  const targets = hookTargets();
+  if (!targets.length) return; // 没有已知客户端：静默跳过，不打扰
+
+  const command = hookCommand();
+  for (const target of targets) {
+    try {
+      const raw = readJsonText(target);
+      const json = raw.trim() ? JSON.parse(raw) : {};
+      json.hooks = json.hooks && typeof json.hooks === "object" ? json.hooks : {};
+
+      const list = Array.isArray(json.hooks.UserPromptSubmit) ? json.hooks.UserPromptSubmit : [];
+      const already = list.some(
+        (group) =>
+          group &&
+          Array.isArray(group.hooks) &&
+          group.hooks.some((h) => String((h && h.command) || "").includes("user-prompt-recall-hook.js"))
+      );
+      if (already) {
+        ok(`自动召回钩子已在 ${hookLabel(target)} 里`, "跳过");
+        continue;
+      }
+
+      json.hooks.UserPromptSubmit = list.concat([{ hooks: [{ type: "command", command }] }]);
+
+      if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.bak-setup-${timeStamp()}`);
+      fs.writeFileSync(target, JSON.stringify(json, null, 2), "utf8");
+      ok(`已接入自动召回钩子 ${hookLabel(target)}`, command);
+    } catch (err) {
+      warn(
+        `钩子没写进 ${hookLabel(target)}`,
+        (err && err.message ? err.message : String(err)) + "（不影响使用，库照样能查）"
+      );
+    }
+  }
+}
+
 /* ------------------------------------------------------- 7. 收尾：备份提醒 */
 
 function remindBackup() {
@@ -923,6 +997,8 @@ function updateInstall(srcArg, targetDir) {
     say("  如果你以前手动改过脚本，去备份目录里对着看，需要的合回来。");
   }
 
+  writeHook();
+
   say("");
   printReport();
   say("");
@@ -991,6 +1067,7 @@ function main() {
   }
 
   writeMcp();
+  writeHook();
   remindBackup();
 
   say("");

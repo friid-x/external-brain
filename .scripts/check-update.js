@@ -131,6 +131,7 @@ function buildDiff(remoteManifest) {
   const safe = [];
   const modified = [];
   const added = [];
+  const untracked = [];
 
   for (const relPath of Object.keys(remoteFiles)) {
     const abs = path.join(VAULT, relPath);
@@ -138,10 +139,16 @@ function buildDiff(remoteManifest) {
       added.push(relPath);
       continue;
     }
-    const actual = sha256(abs);
     const baseline = localFiles[relPath];
+    if (!baseline) {
+      // 本地清单没登记这个文件（老版本清单口径不同 / 手动加的），
+      // 判断不了你有没有改过，单列一栏，别冒充「你改过」
+      untracked.push(relPath);
+      continue;
+    }
+    const actual = sha256(abs);
     // 本地文件与「你当初装的那版」注册的哈希一致 => 你没动过，可安全覆盖
-    if (baseline && actual && actual === baseline) safe.push(relPath);
+    if (actual && actual === baseline) safe.push(relPath);
     else modified.push(relPath);
   }
 
@@ -150,9 +157,11 @@ function buildDiff(remoteManifest) {
     safeToReplace: trim(safe),
     modifiedByUser: trim(modified),
     newFiles: trim(added),
+    notTracked: trim(untracked),
     safeCount: safe.length,
     modifiedCount: modified.length,
     newCount: added.length,
+    notTrackedCount: untracked.length,
   };
 }
 
