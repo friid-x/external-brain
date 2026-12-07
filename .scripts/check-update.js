@@ -76,10 +76,14 @@ function cmpVersion(a, b) {
   return 0;
 }
 
-async function fetchJson(urls) {
+// 多个源同时问，取版本号最高的那个：
+// GitHub raw 刚发版时常有几分钟边缘缓存，此时 jsDelivr 反而已是新的；
+// 只认第一个成功响应会漏报，取最大值最稳。
+async function fetchAll(urls) {
+  const out = [];
   if (typeof fetch !== "function") {
     debug("no fetch in this node runtime");
-    return null;
+    return out;
   }
   for (const url of urls) {
     let timer = null;
@@ -95,15 +99,24 @@ async function fetchJson(urls) {
         continue;
       }
       const data = await res.json();
-      if (data && data.version) return data;
-      debug(`no version field ${url}`);
+      if (data && data.version) out.push(data);
+      else debug(`no version field ${url}`);
     } catch (err) {
       debug(`${err && err.name}: ${err && err.message} ${url}`);
     } finally {
       if (timer) clearTimeout(timer);
     }
   }
-  return null;
+  return out;
+}
+
+function pickHighest(infos) {
+  let best = null;
+  for (const info of infos) {
+    if (!info || !info.version) continue;
+    if (!best || cmpVersion(info.version, best.version) > 0) best = info;
+  }
+  return best;
 }
 
 function debug(message) {
@@ -197,7 +210,8 @@ async function main() {
   }
 
   const override = String(process.env.BRAIN_UPDATE_URL || "").trim();
-  const remoteInfo = override ? await fetchJson([override]) : await fetchJson(SOURCES);
+  const sources = override ? [override] : SOURCES;
+  const remoteInfo = pickHighest(await fetchAll(sources));
 
   // 拿不到远端：保留旧缓存，什么都不写（断网是常态，不该让缓存变成噪音）
   if (!remoteInfo) {
@@ -223,7 +237,9 @@ async function main() {
   };
 
   if (stale && wantDiff) {
-    const remoteManifest = await fetchJson(MANIFEST_SOURCES);
+    const manifests = await fetchAll(MANIFEST_SOURCES);
+    const remoteManifest =
+      manifests.find((m) => String(m.version || "") === remote) || pickHighest(manifests);
     if (remoteManifest) next.diff = buildDiff(remoteManifest);
   }
 
